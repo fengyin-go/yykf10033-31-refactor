@@ -60,6 +60,15 @@
             >
               {{ action }}
             </button>
+            <button
+              v-if="isHandoverModule"
+              class="link"
+              type="button"
+              :data-testid="`handover-${row.id}`"
+              @click="refreshHandover(row)"
+            >
+              交接详情
+            </button>
           </td>
         </tr>
         <tr v-if="!rows.length">
@@ -110,6 +119,51 @@
       </div>
     </section>
 
+    <!-- 受理 → 风评交接：谁接续、从哪个编号继续、已确认填写 -->
+    <section v-if="isHandoverModule" class="handover-section" data-testid="handover-panel">
+      <h3>受理 → 风评交接</h3>
+      <p v-if="handoverHint" class="handover-hint" data-testid="handover-hint">{{ handoverHint }}</p>
+      <p v-else class="handover-hint">受理一笔申请后，这里显示接续人和继续填写的风评编号。</p>
+      <p v-if="handover && !handover.can_handover" class="handover-warn" data-testid="handover-warn">
+        交接尚未完成，不能凭该申请提交复核。
+      </p>
+      <p v-if="recovery && recovery.verified === false" class="handover-warn" data-testid="handover-unverified">
+        受理请求号与交接凭据不一致，请核对后重试。
+      </p>
+      <div v-if="recovery" class="handover-grid" data-testid="handover-recovery">
+        <div>
+          <span class="handover-label">接续人</span>
+          <strong data-testid="handover-owner">{{ recovery.handover?.受理人 ?? '—' }}</strong>
+        </div>        <div>
+          <span class="handover-label">受理请求号</span>
+          <strong data-testid="handover-request">{{ recovery.handover?.受理请求号 ?? '—' }}</strong>
+        </div>
+        <div>
+          <span class="handover-label">继续填写的风评编号</span>
+          <strong data-testid="handover-risk-no">{{ recovery.next_risk_no || '—' }}</strong>
+        </div>
+        <div>
+          <span class="handover-label">已确认填写</span>
+          <strong data-testid="handover-confirmed">{{ confirmedText }}</strong>
+        </div>
+        <div>
+          <span class="handover-label">风评待办</span>
+          <strong data-testid="handover-work-items">
+            {{ (recovery.work_items ?? []).map((item) => `${item.风评编号}：${item.状态}${item.可复核 ? '（可复核）' : ''}`).join('；') || '—' }}
+          </strong>
+        </div>
+      </div>
+      <form v-if="props.moduleKey === 'risk_assess' && recovery?.can_handover" class="handover-draft" @submit.prevent="saveDraft">
+        <label v-for="field in draftFields" :key="field" class="create-field">
+          <span>{{ field }}</span>
+          <input v-model="draftValues[field]" :data-testid="`draft-${field}`" />
+        </label>
+        <button class="btn primary" type="submit" data-testid="save-draft" :disabled="savingDraft">
+          {{ savingDraft ? '保存中…' : '保存风评草稿' }}
+        </button>
+      </form>
+    </section>
+
     <footer class="page-foot">
       <span>共 {{ total }} 条{{ meta.name }}记录</span>
       <span v-if="errorMessage" class="error-text">{{ errorMessage }}</span>
@@ -126,9 +180,10 @@ import {
   listEntries,
   moduleMeta,
   runAction as applyAction,
-  loadOverview,
+  loadHandover,
+  saveRiskDraft,
 } from '@/api/backend-service'
-import type { EntryRow } from '@/data/types'
+import type { EntryRow, HandoverSnapshot } from '@/data/types'
 
 // 跨模块联动关系映射
 const CROSS_FLOW_MAP: Record<string, { label: string; targets: Array<{ key: string; name: string; desc: string }> }> = {
@@ -185,6 +240,19 @@ const statusSummary = computed(() =>
     count: rows.value.filter((row) => String(row.status) === status).length,
   })),
 )
+
+// 受理 → 风评交接：两个页面共用同一份恢复视图
+const isHandoverModule = computed(() => ['application', 'risk_assess'].includes(props.moduleKey))
+const handover = ref<HandoverSnapshot | null>(null)
+const recovery = ref<HandoverSnapshot | null>(null)
+const handoverHint = computed(() => recovery.value?.resume_hint || handover.value?.resume_hint || '')
+const draftFields = ['信用评分', '收入负债比', '抵押物估值', '评估结论']
+const draftValues = ref<Record<string, string>>({})
+const savingDraft = ref(false)
+const confirmedText = computed(() => {
+  const entries = Object.entries(recovery.value?.confirmed ?? {})
+  return entries.length ? entries.map(([field, value]) => `${field}：${value}`).join('；') : '—'
+})
 
 // 跨模块联动数据
 const crossFlowData = computed(() => {
@@ -252,14 +320,98 @@ async function submitCreate() {
   }
 }
 
+function newRequestId(): string {
+  return `WEB-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`
+}
+
 async function runAction(action: string, row: EntryRow) {
   errorMessage.value = ''
+  // 同一笔受理重试时复用上一次的请求号，后端据此只落一份风评。
+  // 风评页的复核等动作不新发受理请求号，避免把凭据核对结果弄脏。
+  const requestId = props.moduleKey === 'application'
+    ? pendingRequestIds.get(row.id) ?? newRequestId()
+    : undefined
   try {
-    const result = await applyAction(meta.key, Number(row.id), action)
+    if (requestId) {
+      pendingRequestIds.set(row.id, requestId)
+      rememberResume(row, requestId)
+    }
+    const result = await applyAction(meta.key, Number(row.id), action, requestId)
     if (!result.ok) throw new Error(result.message)
+    pendingRequestIds.delete(row.id)
     await reload()
+    if (isHandoverModule.value) await refreshHandover(row, requestId)
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : '操作失败'
+    if (isHandoverModule.value) await refreshHandover(row, requestId)
+  }
+}
+
+const pendingRequestIds = new Map<number, string>()
+const resumeStoreKey = computed(() => `handover:${props.moduleKey}`)
+
+function rememberResume(row: EntryRow, requestId: string) {
+  // 中断后刷新页面也能从同一笔业务恢复。
+  localStorage.setItem(resumeStoreKey.value, JSON.stringify({ id: Number(row.id), requestId }))
+}
+
+async function refreshHandover(row: EntryRow, requestId?: string) {
+  if (!isHandoverModule.value) return
+  const token = requestId ?? pendingRequestIds.get(row.id)
+  try {
+    const snapshot = await loadHandover(
+      props.moduleKey === 'application' ? 'application' : 'risk_assess',
+      Number(row.id),
+      token,
+    )
+    handover.value = snapshot
+    recovery.value = snapshot
+    // 风评页按回执里的原受理请求号记录恢复点，刷新后仍能核对凭据。
+    const savedRequest = token ?? snapshot.handover?.受理请求号
+    if (savedRequest) rememberResume(row, savedRequest)
+    draftValues.value = Object.fromEntries(
+      draftFields.map((field) => [field, String(snapshot.risk?.[field] ?? '')]),
+    )
+  } catch {
+    handover.value = null
+    recovery.value = null
+  }
+}
+
+async function saveDraft() {
+  if (!recovery.value?.risk) return
+  savingDraft.value = true
+  errorMessage.value = ''
+  try {
+    const result = await saveRiskDraft(Number(recovery.value.risk.id), draftValues.value)
+    if (!result.ok) throw new Error(result.message)
+    draftValues.value = {}
+    const row = rows.value.find((item) => Number(item.id) === Number(recovery.value?.risk?.id))
+    if (row) await refreshHandover(row)
+    await reload()
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : '草稿保存失败'
+  } finally {
+    savingDraft.value = false
+  }
+}
+
+async function restoreResume() {
+  // 页面重新打开时，按上次的申请/风评编号和受理请求号恢复交接视图。
+  if (!isHandoverModule.value) return
+  const raw = localStorage.getItem(resumeStoreKey.value)
+  if (!raw) return
+  try {
+    const saved = JSON.parse(raw) as { id: number; requestId?: string }
+    let row = rows.value.find((item) => Number(item.id) === Number(saved.id))
+    if (!row && props.moduleKey === 'risk_assess' && saved.requestId) {
+      // 风评页恢复时，行 id 就是风评编号；列表里找不到也按原编号取回。
+      row = { id: saved.id, status: '', pending: false, abnormal: false }
+    }
+    if (!row) return
+    await refreshHandover(row, saved.requestId)
+  } catch {
+    /* 恢复信息损坏时忽略，页面照常可用 */
   }
 }
 
@@ -269,6 +421,7 @@ async function reload() {
     const payload = await listEntries(meta.key, filters.value)
     rows.value = payload.items
     total.value = payload.total
+    void restoreResume()
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : '业务列表读取失败'
   }

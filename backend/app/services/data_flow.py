@@ -27,37 +27,48 @@ def _today() -> str:
 # ---------------------------------------------------------------------------
 # Flow-01: 贷款申请受理后自动创建风险评估草稿
 # ---------------------------------------------------------------------------
-def flow_01_apply_to_risk_assess(application_id: int) -> dict[str, Any] | None:
+def flow_01_apply_to_risk_assess(
+    application_id: int, request_id: str | None = None
+) -> dict[str, Any] | None:
     """贷款申请(application)「受理中」后自动创建风险评估(risk_assess)草稿。
 
     触发条件：application 状态变更为"受理中"。
     执行步骤：
       1. 读取申请记录，获取申请人信息和贷款金额。
       2. 在 risk_assess 表创建一条"草稿"状态记录，关联申请 ID。
-    返回：创建的风险评估记录，若申请不存在则返回 None。
+      3. 草稿落库后由共享交接确认标记为已交接，并把风评编号回写恢复视图。
+    幂等：同一申请重复受理时复用已落库草稿，不会出现第二份可复核风评，
+    也不会覆盖已经填过的内容。
+    返回：创建（或复用）的风险评估记录，若申请不存在则返回 None。
     """
+    from app.services import handover
+
     app = _get_store().find("application", application_id)
     if app is None:
         return None
     applicant = app.get("申请人", "")
-    loan_amount = app.get("贷款金额", 0)
-    rows = _get_store().rows("risk_assess")
-    entry = {
-        "id": _next_id("risk_assess"),
-        "status": "草稿",
-        "pending": True,
-        "abnormal": False,
-        "关联申请": f"申请#{application_id}-{applicant}",
-        "信用评分": "自动生成",
-        "收入负债比": "待评估",
-        "抵押物估值": "待评估",
-        "评估结论": "待评估",
-        "评估人员": "系统自动指派",
-        "评估日期": _today(),
-        "备注说明": f"由申请#{application_id}受理自动触发创建",
-    }
-    rows.append(entry)
-    return entry
+
+    def write_draft(risk_no: str) -> dict[str, Any]:
+        rows = _get_store().rows("risk_assess")
+        entry = {
+            "id": int(risk_no),
+            "status": "草稿",
+            "pending": True,
+            "abnormal": False,
+            "关联申请": f"申请#{application_id}-{applicant}",
+            "信用评分": "自动生成",
+            "收入负债比": "待评估",
+            "抵押物估值": "待评估",
+            "评估结论": "待评估",
+            "评估人员": "系统自动指派",
+            "评估日期": _today(),
+            "备注说明": f"由申请#{application_id}受理自动触发创建",
+        }
+        rows.append(entry)
+        return entry
+
+    _app, risk, _record = handover.complete_handover(application_id, request_id, write_draft)
+    return risk
 
 
 # ---------------------------------------------------------------------------

@@ -78,3 +78,16 @@ npm run dev
   `frontend/src/domain/<模块>.ts`，用于承载各模块的业务规则。
 - 列表接口统一返回 `{ items, total, page, size }`，动作接口统一返回 `{ ok, message }`。
 - 状态流转只允许在 `app/services` 里改，路由层不做业务判断。
+
+## 受理 → 风评交接
+
+`app/services/handover.py` 是贷款申请受理与风险评估共用的交接确认：
+
+- 受理动作可带 `request_id`（同一笔受理重试/重复送达沿用同一个），交接记录
+  存在 `Store.handovers` 内部台账，申请与风评原有字段、单号和接口返回不变。
+- 只有风评草稿真正落库且状态可复核时才标记“已交接”；写失败会把申请退回受理前，
+  已落库但未确认的草稿作废，不会出现两份可复核风评。
+- `GET /api/application/{id}/handover`、`GET /api/risk_assess/{id}/handover`
+  按原受理请求号核对凭据，返回接续人、继续填写的风评编号、待办和已确认填写。
+- `POST /api/risk_assess/{id}/draft` 保存风评草稿（仅业务字段），保存成功后才
+  归档“已确认填写”，供中断后两页恢复核对。

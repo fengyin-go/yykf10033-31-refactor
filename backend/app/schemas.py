@@ -19,6 +19,8 @@ class ActionResult(BaseModel):
     ok: bool
     message: str
     entry: dict[str, Any] | None = None
+    # 受理 → 风评交接时附带：谁接续、从哪个风评编号继续填写。
+    handover: dict[str, Any] | None = None
 
 
 class EntryPayload(BaseModel):
@@ -29,3 +31,5 @@ class EntryPayload(BaseModel):
 class ActionPayload(BaseModel):
     action: str
     remark: str | None = None
+    # 同一笔受理重试/重复送达时带同一个请求号，服务端据此只落一份风评。
+    request_id: str | None = None

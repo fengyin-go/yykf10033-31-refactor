@@ -1,6 +1,12 @@
 import { request } from './client'
 import { moduleMeta } from '@/data/modules'
-import type { ActionResult, EntryRow, OverviewResult, PageResult } from '@/data/types'
+import type {
+  ActionResult,
+  EntryRow,
+  HandoverSnapshot,
+  OverviewResult,
+  PageResult,
+} from '@/data/types'
 
 export { moduleMeta }
 
@@ -29,11 +35,35 @@ export async function runAction(
   key: string,
   id: number,
   action: string,
+  requestId?: string,
 ): Promise<ActionResult> {
   const response = await request(`/api/${key}/${id}/actions`, {
     method: 'POST',
-    body: JSON.stringify({ action }),
+    body: JSON.stringify({ action, request_id: requestId }),
   })
+  return await response.json()
+}
+
+/** 风评草稿保存：已确认的分值先按原申请编号留档，中断后仍可核对。 */
+export async function saveRiskDraft(
+  id: number,
+  values: Record<string, string>,
+): Promise<ActionResult> {
+  const response = await request(`/api/risk_assess/${id}/draft`, {
+    method: 'POST',
+    body: JSON.stringify({ values }),
+  })
+  return await response.json()
+}
+
+export async function loadHandover(
+  key: 'application' | 'risk_assess',
+  id: number,
+  requestId?: string,
+): Promise<HandoverSnapshot> {
+  const query = requestId ? `?request_id=${encodeURIComponent(requestId)}` : ''
+  const response = await request(`/api/${key}/${id}/handover${query}`)
+  if (!response.ok) throw new Error('交接记录读取失败')
   return await response.json()
 }
 

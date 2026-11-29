@@ -84,3 +84,13 @@ body { margin: 0; background: #f6f8fb; color: #1f2937; }
 .cross-name { display: block; font-size: 13px; font-weight: 600; }
 .cross-value { font-size: 20px; color: var(--brand); }
 .cross-desc { display: block; color: var(--muted); font-size: 11px; margin-top: 2px; }
+/* 受理 → 风评交接 */
+.handover-section { background: #fffbeb; border: 1px solid #f0b429; border-radius: 8px; padding: 12px 16px; margin: 12px 0; }
+.handover-section h3 { margin: 0 0 8px; font-size: 14px; color: #8a5a00; }
+.handover-hint { font-size: 13px; margin: 4px 0; }
+.handover-warn { color: #b42318; font-size: 13px; margin: 4px 0; }
+.handover-grid { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 8px; }
+.handover-label { display: block; font-size: 12px; color: var(--muted); }
+.handover-grid strong { font-size: 13px; }
+.handover-draft { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; margin-top: 12px; padding-top: 12px; border-top: 1px dashed #f0b429; }
+.handover-draft .create-field { margin-bottom: 0; min-width: 150px; }
